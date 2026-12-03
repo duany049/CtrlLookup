@@ -301,8 +301,10 @@ var cases = new (string Name, Action Run)[]
             Equal(true, translator is not null);
             var known = new DictionaryQuery(LookupDirection.EnglishToChinese, "week");
             var missing = new DictionaryQuery(LookupDirection.EnglishToChinese, "xyzzy");
-            Equal("星期", DictionaryTranslation.Lookup(dictionaries, translator, known));
+            var diagnosticLog = new DiagnosticLog();
+            Equal("星期", DictionaryTranslation.Lookup(dictionaries, translator, known, diagnostics: diagnosticLog));
             Equal(0, handler.Calls);
+            Logged(diagnosticLog, "离线词库：查到释义，未发送 LLM 请求");
 
             handler.ResponseJson = """{"choices":[{"message":{"content":"1. 稀有词\n- 第二义\n第三行"}}]}""";
             Equal("稀有词\n第二义", translator!.Translate(missing));
@@ -352,6 +354,89 @@ var cases = new (string Name, Action Run)[]
             foreach (var path in new[] { settings, englishSource, english }) if (File.Exists(path)) File.Delete(path);
             Directory.Delete(temp);
         }
+    }),
+    ("diagnostics distinguish LLM configuration sources and load failures", () =>
+    {
+        var temp = Directory.CreateTempSubdirectory("CtrlLookup-diagnostics-");
+        var path = Path.Combine(temp.FullName, "llm.json");
+        var log = new DiagnosticLog();
+        try
+        {
+            Equal<LlmClient?>(null, LlmClient.Load(null, null, null, path, diagnostics: log));
+            Logged(log, "未找到 %LOCALAPPDATA%\\CtrlLookup\\llm.json");
+            File.WriteAllText(path, "{ secret-config-fragment");
+            Equal<LlmClient?>(null, LlmClient.Load(null, null, null, path, diagnostics: log));
+            Logged(log, "JSON 格式或字段类型不正确");
+            File.WriteAllText(path, "{}");
+            Equal<LlmClient?>(null, LlmClient.Load(null, null, null, path, diagnostics: log));
+            Logged(log, "缺少 endpoint 或 model");
+            File.WriteAllText(path, """{"endpoint":"https://file.example/secret-path","model":"secret-model"}""");
+            using var fromFile = LlmClient.Load(" ", null, null, path, diagnostics: log);
+            Equal(true, fromFile is not null);
+            Logged(log, "llm.json）：已载入，API 密钥未设置");
+            Equal<LlmClient?>(null, LlmClient.Load("ftp://secret-host.example", "secret-model", null, path, diagnostics: log));
+            Logged(log, "环境变量）：endpoint 不是有效的 HTTP(S) URL");
+            using var overrideFile = LlmClient.Load("https://env.example/secret-path", "secret-model", "secret-key", path, diagnostics: log);
+            Equal(true, overrideFile is not null);
+            Logged(log, "环境变量）：已载入，API 密钥已设置");
+            Equal(false, log.Snapshot().Any(line => line.Contains("secret-", StringComparison.Ordinal)));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); temp.Delete(); }
+    }),
+    ("diagnostics explain missing online translation without recording private data", () =>
+    {
+        var log = new DiagnosticLog();
+        var english = OfflineDictionary.DefaultPath;
+        var chinese = OfflineDictionary.ChinesePath;
+        // A sentence bypasses the offline databases, so this never uses installed user data.
+        var dictionaries = new OfflineDictionaries(english, chinese);
+        var passage = DictionaryQuery.FromSelection("Private selected sentence.")!.Value;
+        Equal<string?>(null, DictionaryTranslation.Lookup(dictionaries, null, passage, diagnostics: log));
+        Logged(log, "短语或句子不查离线词库，且未启用 LLM");
+
+        using var handler = new RecordingHandler { Status = HttpStatusCode.Unauthorized, ResponseJson = "secret-response" };
+        using var translator = LlmClient.Load("https://llm.example/secret-path", "secret-model", "secret-key", "", handler, log)!;
+        Equal<string?>(null, DictionaryTranslation.Lookup(dictionaries, translator, passage, diagnostics: log));
+        Logged(log, "尝试在线翻译");
+        Logged(log, "HTTP 401");
+        handler.Status = HttpStatusCode.OK;
+        handler.ResponseJson = "secret-invalid-json";
+        Equal<string?>(null, translator.Translate(passage));
+        Logged(log, "响应不是有效的 JSON");
+        handler.ResponseJson = """{"choices":[{"message":{"reasoning_content":"secret-reasoning"}}]}""";
+        Equal<string?>(null, translator.Translate(passage));
+        Logged(log, "没有可用的 choices[].message.content");
+        handler.Failure = new HttpRequestException(HttpRequestError.NameResolutionError, "secret-network-error");
+        Equal<string?>(null, translator.Translate(passage));
+        Logged(log, "网络请求失败：NameResolutionError");
+        handler.Failure = new TaskCanceledException("secret-timeout", new TimeoutException());
+        Equal<string?>(null, translator.Translate(passage));
+        Logged(log, "LLM 请求超时");
+        handler.Failure = null;
+        var calls = handler.Calls;
+        Equal<string?>(null, translator.Translate(passage, new CancellationToken(true)));
+        Equal(calls, handler.Calls);
+        Logged(log, "请求已取消");
+        handler.ResponseJson = """{"choices":[{"message":{"content":"中文译文"}}]}""";
+        Equal("中文译文", translator.Translate(passage));
+        Logged(log, "已收到可用结果");
+        Equal("中文译文", translator.Translate(passage));
+        Equal(calls + 1, handler.Calls);
+        Logged(log, "使用本次运行中缓存的结果");
+        Equal(false, log.Snapshot().Any(line => line.Contains("secret-", StringComparison.Ordinal) ||
+            line.Contains("Private selected", StringComparison.Ordinal) || line.Contains("中文译文", StringComparison.Ordinal)));
+    }),
+    ("diagnostics keep only the most recent session entries", () =>
+    {
+        var log = new DiagnosticLog();
+        log.Write("oldest entry");
+        for (var i = 0; i < DiagnosticLog.Capacity; i++) log.Write($"entry {i}");
+        var snapshot = log.Snapshot();
+        Equal(DiagnosticLog.Capacity, snapshot.Length);
+        Equal(true, snapshot[0].EndsWith("entry 0", StringComparison.Ordinal));
+        Equal(true, snapshot[^1].EndsWith($"entry {DiagnosticLog.Capacity - 1}", StringComparison.Ordinal));
+        log.Write("next entry");
+        Equal(true, snapshot[0].EndsWith("entry 0", StringComparison.Ordinal));
     }),
     ("lookup results can enrich only the still-visible, current selection", () =>
     {
@@ -812,6 +897,9 @@ static void Equal<T>(T expected, T actual)
         throw new InvalidOperationException($"Expected {expected}, got {actual}.");
 }
 
+static void Logged(DiagnosticLog log, string expected) =>
+    Equal(true, log.Snapshot().Any(line => line.Contains(expected, StringComparison.Ordinal)));
+
 static string Edits(string before, string after) => string.Join('|', PolishDiff.FindHighlights(before, after)
     .Select(edit => $"{edit.Start}:{edit.Length}:{after.Substring(edit.Start, edit.Length)}"));
 
@@ -820,6 +908,7 @@ sealed class RecordingHandler : HttpMessageHandler
     public int Calls;
     public HttpStatusCode Status = HttpStatusCode.OK;
     public string ResponseJson = """{"choices":[{"message":{"content":""}}]}""";
+    public Exception? Failure;
     public string? Body;
     public string? Scheme;
     public string? Parameter;
@@ -827,6 +916,7 @@ sealed class RecordingHandler : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
+        if (Failure is { } failure) return Task.FromException<HttpResponseMessage>(failure);
         Body = request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
         Scheme = request.Headers.Authorization?.Scheme;
         Parameter = request.Headers.Authorization?.Parameter;

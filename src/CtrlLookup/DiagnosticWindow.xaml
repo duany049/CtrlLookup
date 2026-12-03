@@ -1,0 +1,35 @@
+<Window x:Class="CtrlLookup.DiagnosticWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CtrlLookup — 诊断日志" Width="680" Height="460" MinWidth="420" MinHeight="300"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" PreviewKeyDown="OnPreviewKeyDown"
+        FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
+        Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"
+        Foreground="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}">
+    <Grid Margin="20" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="诊断日志" FontSize="20" FontWeight="SemiBold" />
+        <TextBlock Grid.Row="1" Margin="0,6,0,14" TextWrapping="Wrap"
+                   Text="在其他应用中复现问题，再回到这里刷新。日志仅在本次运行中保留，不包含 API 密钥、选区原文或服务端回复。" />
+        <TextBox Grid.Row="2" x:Name="LogText" AutomationProperties.Name="诊断日志内容"
+                 Padding="10" IsReadOnly="True" IsReadOnlyCaretVisible="True" TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
+        <Grid Grid.Row="3" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="Feedback" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Content="刷新" MinWidth="64" Padding="10,5" Click="OnRefresh" />
+                <Button x:Name="CopyButton" Content="复制全部" MinWidth="80" Margin="8,0" Padding="10,5" Click="OnCopy" />
+                <Button Content="关闭" MinWidth="64" Padding="10,5" Click="OnClose" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

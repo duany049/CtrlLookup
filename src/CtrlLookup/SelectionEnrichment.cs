@@ -13,7 +13,8 @@ internal sealed class SelectionEnrichment : IDisposable
 {
     private readonly object _gate = new();
     private readonly OfflineDictionaries _dictionaries = new(OfflineDictionary.DefaultPath, OfflineDictionary.ChinesePath);
-    private readonly LlmClient? _client = LlmClient.TryCreate();
+    private readonly LlmClient? _client;
+    private readonly DiagnosticLog _diagnostics;
     private readonly LookupHistory _history = new(LookupHistory.DefaultPath);
     private readonly Action<Probe, EnrichmentResult> _completed;
     private (Probe Probe, string Text)? _pending;
@@ -21,9 +22,11 @@ internal sealed class SelectionEnrichment : IDisposable
     private CancellationTokenSource? _call;
     private bool _stopped;
 
-    public SelectionEnrichment(Action<Probe, EnrichmentResult> completed)
+    public SelectionEnrichment(Action<Probe, EnrichmentResult> completed, DiagnosticLog diagnostics)
     {
         _completed = completed;
+        _diagnostics = diagnostics;
+        _client = LlmClient.TryCreate(diagnostics);
         new Thread(Loop) { IsBackground = true, Name = "CtrlLookup.Enrichment" }.Start();
     }
 
@@ -85,12 +88,20 @@ internal sealed class SelectionEnrichment : IDisposable
                     if (result is null) continue;
                     lock (_gate)
                     {
-                        if (_stopped || _current != job.Probe || call?.IsCancellationRequested == true) continue;
+                        if (_stopped || _current != job.Probe || call?.IsCancellationRequested == true)
+                        {
+                            _diagnostics.Write("未显示结果：原浮窗已收起或选区已变化。");
+                            continue;
+                        }
                     }
                     // The UI also checks the current generation, activation mode and visibility at delivery time.
                     _completed(job.Probe, result);
                 }
-                catch (Exception) { } // A failed lookup or request must not stop the worker.
+                catch (Exception)
+                {
+                    // A failed lookup or request must not stop the worker. Exception text may contain sensitive data.
+                    _diagnostics.Write("处理选区时发生意外错误，浮窗保留原文。");
+                }
                 finally
                 {
                     lock (_gate) _call = null;
@@ -106,13 +117,23 @@ internal sealed class SelectionEnrichment : IDisposable
         if (cancellation.IsCancellationRequested) return null;
         if (mode == SelectionMode.Writing)
         {
-            if (_client is null || WritingQuery.FromSelection(text) is not { } request ||
-                _client.Assist(request, cancellation) is not { } reply) return null;
+            if (WritingQuery.FromSelection(text) is not { } request)
+            {
+                _diagnostics.Write("写作助手：选区不符合处理条件，未发送 LLM 请求。");
+                return null;
+            }
+            _diagnostics.Write(_client is null ? "写作助手：未启用 LLM。" : "写作助手：尝试在线处理。");
+            if (_client?.Assist(request, cancellation) is not { } reply) return null;
             return new(reply, request.Task == WritingTask.Polish ? PolishDiff.FindHighlights(request.Text, reply) : null);
         }
 
-        if (mode != SelectionMode.Lookup || DictionaryQuery.FromSelection(text) is not { } query) return null;
-        var gloss = DictionaryTranslation.Lookup(_dictionaries, _client, query, cancellation);
+        if (mode != SelectionMode.Lookup) return null;
+        if (DictionaryQuery.FromSelection(text) is not { } query)
+        {
+            _diagnostics.Write("查词：选区不符合处理条件，未发送 LLM 请求。");
+            return null;
+        }
+        var gloss = DictionaryTranslation.Lookup(_dictionaries, _client, query, cancellation, _diagnostics);
         _history.Record(query, gloss);
         return gloss is null ? null : new(gloss);
     }

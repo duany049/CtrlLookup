@@ -6,6 +6,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using CtrlLookup.Core;
+using CtrlLookup.Dictionary;
 using Forms = System.Windows.Forms;
 
 namespace CtrlLookup;
@@ -14,6 +15,8 @@ public partial class App : System.Windows.Application
 {
     private const string AppName = "CtrlLookup";
     private readonly DispatcherTimer _clock = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(12) };
+    private readonly DiagnosticLog _diagnostics = new();
+    private DiagnosticWindow? _diagnosticWindow;
     private Mutex? _instance;
     private SelectionCycle? _cycle;
     private SelectionReader? _reader;
@@ -54,7 +57,7 @@ public partial class App : System.Windows.Application
         {
             if (!Dispatcher.HasShutdownStarted)
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, () => CompleteEnrichment(probe, result));
-        });
+        }, _diagnostics);
         _input = new DesktopInput();
         _input.ForegroundChanged += hwnd =>
         {
@@ -75,10 +78,28 @@ public partial class App : System.Windows.Application
         _menu = new Forms.ContextMenuStrip();
         _toggle = new Forms.ToolStripMenuItem("恢复划词", null, (_, _) => SetActive(!_active));
         _menu.Items.Add(_toggle);
+        _menu.Items.Add(new Forms.ToolStripMenuItem("诊断日志…", null, (_, _) => ShowDiagnosticLog()));
         _menu.Items.Add(new Forms.ToolStripSeparator());
         _menu.Items.Add(new Forms.ToolStripMenuItem("退出", null, (_, _) => Shutdown()));
         _tray = new Forms.NotifyIcon { Icon = _icon, ContextMenuStrip = _menu, Text = AppName, Visible = true };
         SetActive(true);
+    }
+
+    private void ShowDiagnosticLog()
+    {
+        if (_diagnosticWindow is { } existing)
+        {
+            existing.RefreshLog();
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var window = new DiagnosticWindow(_diagnostics);
+        window.Closed += (_, _) => _diagnosticWindow = null;
+        _diagnosticWindow = window;
+        window.Show();
+        window.Activate();
     }
 
     private void SetActive(bool active)
@@ -169,9 +190,16 @@ public partial class App : System.Windows.Application
 
     private void CompleteEnrichment(Probe probe, EnrichmentResult result)
     {
-        if (!_active) return;
-        Pump();
-        if (_cycle!.CanEnrich(probe)) _popup!.ShowResult(result, probe.Mode);
+        if (_active)
+        {
+            Pump();
+            if (_cycle!.CanEnrich(probe))
+            {
+                _popup!.ShowResult(result, probe.Mode);
+                return;
+            }
+        }
+        _diagnostics.Write("未显示结果：原浮窗已收起或选区已变化。");
     }
 
     protected override void OnExit(ExitEventArgs e)
