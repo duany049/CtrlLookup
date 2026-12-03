@@ -66,10 +66,11 @@ var cases = new (string Name, Action Run)[]
         AssertPrompt("spelling corrections", "recieve");
 
         var passage = WritingQuery.FromSelection("请尽快回我\n谢谢")!.Value;
-        handler.ResponseJson = """{"choices":[{"message":{"content":"请尽快回复。\r\n谢谢！"}}]}""";
-        Equal("请尽快回复。\n谢谢！", client.Assist(passage));
+        handler.ResponseJson = """{"choices":[{"message":{"content":"Please reply as soon as possible.\r\nThank you!"}}]}""";
+        Equal("Please reply as soon as possible.\nThank you!", client.Assist(passage));
         Equal(3, handler.Calls);
-        AssertPrompt("original language", passage.Text);
+        AssertPrompt("If the source is entirely non-English, translate the full text into natural English.", passage.Text);
+        AssertPrompt("Return only the final English text", passage.Text);
         Equal("接收", client.Translate(lookup));
         Equal(3, handler.Calls);
 
@@ -91,6 +92,25 @@ var cases = new (string Name, Action Run)[]
             Equal("user", messages[1].GetProperty("role").GetString());
             Equal(input, messages[1].GetProperty("content").GetString());
         }
+    }),
+    ("polish asks for natural English when a sentence mixes languages", () =>
+    {
+        const string selected = "Can you 帮我 check the final report?";
+        const string polished = "Can you help me check the final report?";
+        using var handler = new RecordingHandler
+        {
+            ResponseJson = """{"choices":[{"message":{"content":"Can you help me check the final report?"}}]}"""
+        };
+        using var client = LlmClient.Load("https://llm.example/chat/completions", "demo", null, "", handler)!;
+        var request = WritingQuery.FromSelection(selected)!.Value;
+        Equal(WritingTask.Polish, request.Task);
+        Equal(polished, client.Assist(request));
+        using var json = JsonDocument.Parse(handler.Body!);
+        var messages = json.RootElement.GetProperty("messages");
+        var instructions = messages[0].GetProperty("content").GetString()!;
+        Equal(true, instructions.Contains("translate those words or phrases into English in context", StringComparison.Ordinal));
+        Equal(true, instructions.Contains("then polish the entire sentence", StringComparison.Ordinal));
+        Equal(selected, messages[1].GetProperty("content").GetString());
     }),
     ("polish prompts for a rewrite of commands without filtering the reply", () =>
     {
