@@ -68,7 +68,7 @@ public partial class PreviewWindow : Window
         if (mode == SelectionMode.Writing)
         {
             // A long original can fill the card, leaving no space for the edited text below it.
-            if (result.Highlights is { Count: > 0 } edits) ShowPolishedText(result.Text, edits);
+            if (result.Edits is { Count: > 0 } edits) ShowPolishedText(result.Text, edits);
             else Body.Text = result.Text;
         }
         else
@@ -82,18 +82,30 @@ public partial class PreviewWindow : Window
         if (!Move(Measure(card))) Body.Text = original;
     }
 
-    private void ShowPolishedText(string text, IReadOnlyList<TextHighlight> edits)
+    private void ShowPolishedText(string text, IReadOnlyList<PolishEdit> edits)
     {
         Body.Inlines.Clear();
         var cursor = 0;
-        foreach (var highlight in edits)
+        var highContrast = SystemParameters.HighContrast;
+        foreach (var edit in edits)
         {
-            if (cursor < highlight.Start) Body.Inlines.Add(new Run(text[cursor..highlight.Start]));
-            var edit = new Run(text.Substring(highlight.Start, highlight.Length)) { FontWeight = FontWeights.SemiBold };
-            if (SystemParameters.HighContrast) edit.TextDecorations = TextDecorations.Underline;
-            else edit.Background = EditHighlight;
-            Body.Inlines.Add(edit);
-            cursor = highlight.Start + highlight.Length;
+            if (cursor < edit.Start) Body.Inlines.Add(new Run(text[cursor..edit.Start]));
+            if (edit.DeletedText is { } deleted)
+            {
+                var start = deleted.Length - deleted.AsSpan().TrimStart().Length;
+                var end = deleted.AsSpan().TrimEnd().Length;
+                if (start > 0) Body.Inlines.Add(new Run(deleted[..start]));
+                Body.Inlines.Add(new Run(deleted[start..end]) { TextDecorations = TextDecorations.Strikethrough });
+                if (end < deleted.Length) Body.Inlines.Add(new Run(deleted[end..]));
+            }
+            else
+            {
+                var addition = new Run(text.Substring(edit.Start, edit.Length)) { FontWeight = FontWeights.SemiBold };
+                if (highContrast) addition.TextDecorations = TextDecorations.Underline;
+                else addition.Background = EditHighlight;
+                Body.Inlines.Add(addition);
+            }
+            cursor = edit.Start + edit.Length;
         }
         if (cursor < text.Length) Body.Inlines.Add(new Run(text[cursor..]));
     }

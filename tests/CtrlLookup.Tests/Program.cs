@@ -43,6 +43,20 @@ var cases = new (string Name, Action Run)[]
         Equal("", Edits("Please reply.\nThank you!", "Please   reply.\r\n\r\nThank you!"));
         Equal("", Edits("Please reply.", "Please reply."));
     }),
+    ("polish puts deleted words back in place without striking additions or replacements", () =>
+    {
+        Equal("Please <del>really</del> reply <add>to</add> me soon.",
+            DescribeEdits("Please really reply me soon.", "Please reply to me soon."));
+        Equal("Please <del>really</del>\nreply.", DescribeEdits("Please really reply.", "Please\nreply."));
+        Equal("<del>Honestly,</del> we agree <del>completely</del>.",
+            DescribeEdits("Honestly, we agree completely.", "we agree."));
+        Equal("It works. <del>Really.</del>", DescribeEdits("It works. Really.", "It works."));
+        Equal("Hello<del>,</del> world!", DescribeEdits("Hello, world!", "Hello world!"));
+        Equal("We <add>agree</add>.", DescribeEdits("We concur.", "We agree."));
+        Equal("<add>I sent the report</add>.", DescribeEdits("我发了报告.", "I sent the report."));
+        Equal("Hello\nfriend!", DescribeEdits(" Hello\r\n  friend! ", "Hello\nfriend!"));
+        Equal("<del>🙂</del> Hello!", DescribeEdits("🙂 Hello!", "Hello!"));
+    }),
     ("polish highlights preserve line breaks and Unicode graphemes", () =>
     {
         Equal("2:5:Hello|11:6:friend", Edits("Hi\n buddy!", "  Hello\r\n  friend!"));
@@ -941,8 +955,28 @@ static void Equal<T>(T expected, T actual)
 static void Logged(DiagnosticLog log, string expected) =>
     Equal(true, log.Snapshot().Any(line => line.Contains(expected, StringComparison.Ordinal)));
 
-static string Edits(string before, string after) => string.Join('|', PolishDiff.FindHighlights(before, after)
-    .Select(edit => $"{edit.Start}:{edit.Length}:{after.Substring(edit.Start, edit.Length)}"));
+static string Edits(string before, string after) => string.Join('|', PolishDiff.FindEdits(before, after)
+    .Where(edit => edit.DeletedText is null).Select(edit => $"{edit.Start}:{edit.Length}:{after.Substring(edit.Start, edit.Length)}"));
+
+static string DescribeEdits(string before, string after)
+{
+    var text = new StringBuilder();
+    var cursor = 0;
+    foreach (var edit in PolishDiff.FindEdits(before, after))
+    {
+        text.Append(after.AsSpan(cursor, edit.Start - cursor));
+        if (edit.DeletedText is { } deleted)
+        {
+            var wordStart = deleted.Length - deleted.TrimStart().Length;
+            var wordEnd = deleted.TrimEnd().Length;
+            text.Append(deleted.AsSpan(0, wordStart)).Append("<del>")
+                .Append(deleted.AsSpan(wordStart, wordEnd - wordStart)).Append("</del>").Append(deleted.AsSpan(wordEnd));
+        }
+        else text.Append("<add>").Append(after.AsSpan(edit.Start, edit.Length)).Append("</add>");
+        cursor = edit.Start + edit.Length;
+    }
+    return text.Append(after.AsSpan(cursor)).ToString();
+}
 
 sealed class RecordingHandler : HttpMessageHandler
 {

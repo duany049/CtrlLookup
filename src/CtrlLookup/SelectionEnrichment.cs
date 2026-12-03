@@ -6,7 +6,7 @@ using CtrlLookup.Dictionary;
 
 namespace CtrlLookup;
 
-internal sealed record EnrichmentResult(string Text, IReadOnlyList<TextHighlight>? Highlights = null);
+internal sealed record EnrichmentResult(string Text, IReadOnlyList<PolishEdit>? Edits = null);
 
 /// <summary>Best-effort lookup and writing assistance, with at most one queued selection.</summary>
 internal sealed class SelectionEnrichment : IDisposable
@@ -124,7 +124,7 @@ internal sealed class SelectionEnrichment : IDisposable
             }
             _diagnostics.Write(_client is null ? "写作助手：未启用 LLM。" : "写作助手：尝试在线处理。");
             if (_client?.Assist(request, cancellation) is not { } reply) return null;
-            return new(reply, request.Task == WritingTask.Polish ? PolishDiff.FindHighlights(request.Text, reply) : null);
+            return new(reply, request.Task == WritingTask.Polish ? PolishDiff.FindEdits(request.Text, reply) : null);
         }
 
         if (mode != SelectionMode.Lookup) return null;

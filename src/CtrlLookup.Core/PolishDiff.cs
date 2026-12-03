@@ -3,12 +3,13 @@ using System.Text;
 
 namespace CtrlLookup.Core;
 
-public readonly record struct TextHighlight(int Start, int Length);
+// Offsets are in the revised text. A deletion substitutes original text for the whitespace at its position.
+public readonly record struct PolishEdit(int Start, int Length, string? DeletedText = null);
 
 public static class PolishDiff
 {
-    /// <summary>Finds added and rewritten text in the result, ignoring whitespace-only edits.</summary>
-    public static IReadOnlyList<TextHighlight> FindHighlights(string original, string revised)
+    /// <summary>Finds additions, replacements and standalone deletions, ignoring whitespace-only edits.</summary>
+    public static IReadOnlyList<PolishEdit> FindEdits(string original, string revised)
     {
         // Live requests and replies are already capped. Keep the quadratic alignment bounded here too.
         if (original == revised || original.Length > PreviewText.MaximumLength || revised.Length > PreviewText.MaximumLength)
@@ -29,41 +30,67 @@ public static class PolishDiff
             }
         }
 
-        var highlights = new List<TextHighlight>();
+        var edits = new List<PolishEdit>();
         var oldIndex = 0;
         var newIndex = 0;
-        var start = -1;
-        var end = 0;
-        while (newIndex < after.Count)
+        var oldStart = 0;
+        var newStart = 0;
+        while (oldIndex < before.Count || newIndex < after.Count)
         {
-            if (oldIndex < before.Count && before[oldIndex].Text == after[newIndex].Text)
+            if (oldIndex < before.Count && newIndex < after.Count && before[oldIndex].Text == after[newIndex].Text)
             {
-                Flush();
-                oldIndex++;
-                newIndex++;
+                AddEdits();
+                oldStart = ++oldIndex;
+                newStart = ++newIndex;
             }
-            else if (oldIndex < before.Count &&
-                lengths[(oldIndex + 1) * width + newIndex] >= lengths[oldIndex * width + newIndex + 1])
+            else if (newIndex == after.Count || (oldIndex < before.Count &&
+                lengths[(oldIndex + 1) * width + newIndex] >= lengths[oldIndex * width + newIndex + 1]))
             {
                 oldIndex++;
             }
             else
             {
-                var token = after[newIndex++];
-                // Merge neighboring edits, but leave line breaks and indentation unstyled.
-                if (start >= 0 && revised.AsSpan(end, token.Start - end).ContainsAny('\r', '\n')) Flush();
-                if (start < 0) start = token.Start;
-                end = token.Start + token.Text.Length;
+                newIndex++;
             }
         }
-        Flush();
-        return highlights;
+        AddEdits();
+        return edits;
 
-        void Flush()
+        void AddEdits()
         {
-            if (start < 0) return;
-            highlights.Add(new(start, end - start));
-            start = -1;
+            if (newStart < newIndex)
+            {
+                // A gap with new text is an addition or a replacement. Only mark the new text.
+                var start = after[newStart].Start;
+                var end = after[newStart].End;
+                for (var i = newStart + 1; i < newIndex; i++)
+                {
+                    var token = after[i];
+                    // Leave line breaks and indentation unstyled when merging neighboring edits.
+                    if (revised.AsSpan(end, token.Start - end).ContainsAny('\r', '\n'))
+                    {
+                        edits.Add(new(start, end - start));
+                        start = token.Start;
+                    }
+                    end = token.End;
+                }
+                edits.Add(new(start, end - start));
+            }
+            else if (oldStart < oldIndex)
+            {
+                // Replace only the revised gap between matching tokens. Its original spacing
+                // puts the deleted text back in context, even when it adjoined punctuation.
+                var start = newStart == 0 ? 0 : after[newStart - 1].End;
+                var end = newIndex == after.Count ? revised.Length : after[newIndex].Start;
+                var originalStart = oldStart == 0 ? 0 : before[oldStart - 1].End;
+                var originalEnd = oldIndex == before.Count ? original.Length : before[oldIndex].Start;
+                var deleted = original[originalStart..originalEnd];
+                // Keep line breaks from the revised text rather than replacing them with original spacing.
+                if (revised.AsSpan(start, end - start).ContainsAny('\r', '\n'))
+                    edits.Add(new(start, 0, deleted.TrimEnd()));
+                else
+                    edits.Add(new(start, end - start, deleted));
+            }
         }
     }
 
@@ -95,5 +122,8 @@ public static class PolishDiff
         && Rune.IsLetterOrDigit(rune) && !ChineseHeadword.IsHanRune(rune)
         && rune.Value is not (>= 0x3040 and <= 0x30FF or >= 0x0E00 and <= 0x0EFF or >= 0x1780 and <= 0x17FF);
 
-    private readonly record struct Token(string Text, int Start);
+    private readonly record struct Token(string Text, int Start)
+    {
+        public int End => Start + Text.Length;
+    }
 }
